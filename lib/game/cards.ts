@@ -1,6 +1,21 @@
 // Card text helpers shared by server and client: blank parsing, prompt filling and
 // validation of user-imported card lists.
 
+/** Removes invisible control characters and Unicode BiDi overrides while keeping newlines/tabs. */
+export function stripControlChars(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    const isControl =
+      (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069);
+    if (!isControl) out += text[i];
+  }
+  return out;
+}
+
 /** A run of underscores marks one blank, so "_" and "____" both count as one. */
 const BLANK = /_+/g;
 
@@ -74,7 +89,7 @@ export function parseCardList(input: unknown, kind: "prompts" | "answers"): Pars
       errors.push(`${where} is not a string.`);
       return;
     }
-    const text = item.trim().replace(/\s+/g, " ");
+    const text = stripControlChars(item).trim().replace(/\s+/g, " ");
     if (!text) return;
     if (text.length > maxLength) {
       errors.push(`${where} is longer than ${maxLength} characters.`);
@@ -104,7 +119,7 @@ export function validatePackInput(
   prompts: unknown,
   answers: unknown,
 ): { ok: true; pack: PackInput } | { ok: false; errors: string[] } {
-  const cleanName = typeof name === "string" ? name.trim().slice(0, MAX_PACK_NAME_LENGTH) : "";
+  const cleanName = typeof name === "string" ? stripControlChars(name).trim().slice(0, MAX_PACK_NAME_LENGTH) : "";
   const p = parseCardList(prompts, "prompts");
   const a = parseCardList(answers, "answers");
   const errors = [...p.errors, ...a.errors];

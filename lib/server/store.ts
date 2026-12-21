@@ -23,8 +23,14 @@ import type { Action, Room, ServerEvent } from "@/lib/game/types";
 const PRESENCE_GRACE_MS = 60_000;
 /** Rooms nobody is connected to are deleted after this long without activity. */
 const IDLE_ROOM_TTL_MS = 60 * 60_000;
+/** Unconnected single-player ghost lobbies are evicted sooner. */
+const EMPTY_LOBBY_TTL_MS = 5 * 60_000;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
 const MAX_ROOMS = 1000;
+const MAX_CONNECTIONS_PER_PLAYER = 4;
+const MAX_TOTAL_CONNECTIONS = 2_000;
+const MAX_TOTAL_CUSTOM_PACKS = 200;
+const ROOM_CODE_RE = /^[A-Z]{4}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ"; // no I or O
 const CODE_LENGTH = 4;
 
@@ -49,17 +55,18 @@ export interface Session {
   token: string;
 }
 
-class RoomStore {
+export class RoomStore {
   private rooms = new Map<string, RoomEntry>();
 
   constructor() {
     setInterval(() => this.sweep(), SWEEP_INTERVAL_MS).unref?.();
   }
 
-  create(hostName: unknown): Session {
+  create(hostName: unknown, now = Date.now()): Session {
+    if (this.rooms.size >= MAX_ROOMS) this.sweep(now);
     if (this.rooms.size >= MAX_ROOMS) throw new GameError("The server is full. Try again later.", 503);
     const code = this.newCode();
-    const { room, player } = createRoom(code, hostName as string);
+    const { room, player } = createRoom(code, hostName as string, now);
     const entry: RoomEntry = {
       room,
       connections: new Set(),
@@ -83,6 +90,9 @@ class RoomStore {
   act(code: string, token: string, action: Action): { packId?: string } {
     const entry = this.get(code);
     const player = this.authenticate(entry, token);
+    if (action?.type === "importPack" && this.totalCustomPacks() >= MAX_TOTAL_CUSTOM_PACKS) {
+      throw new GameError("The server has reached its custom card set limit. Try again later.", 503);
+    }
     if (action?.type === "kick" && typeof action.playerId === "string") entry.removed.set(action.playerId, "kicked");
     if (action?.type === "leave") entry.removed.set(player.id, "left");
     let result: { packId?: string };
@@ -101,9 +111,28 @@ class RoomStore {
   connect(code: string, token: string, handlers: Omit<Connection, "playerId">): () => void {
     const entry = this.get(code);
     const player = this.authenticate(entry, token);
+    if (this.totalConnections() >= MAX_TOTAL_CONNECTIONS) {
+      throw new GameError("Too many active connections. Try again later.", 503);
+    }
+    const existingForPlayer = Array.from(entry.connections).filter((c) => c.playerId === player.id);
+    const evicted: Connection[] = [];
+    while (existingForPlayer.length >= MAX_CONNECTIONS_PER_PLAYER) {
+      const oldest = existingForPlayer.shift();
+      if (!oldest) break;
+      entry.connections.delete(oldest);
+      evicted.push(oldest);
+    }
+
     const connection: Connection = { playerId: player.id, ...handlers };
     entry.connections.add(connection);
     this.clearPresenceTimer(entry, player.id);
+    for (const oldest of evicted) {
+      try {
+        oldest.close();
+      } catch {
+        // ignore close failure on evicted stream
+      }
+    }
 
     if (!player.active) {
       setActive(entry.room, player.id, true);
@@ -120,7 +149,11 @@ class RoomStore {
   }
 
   private get(code: string): RoomEntry {
-    const entry = this.rooms.get(normalizeCode(code));
+    const norm = normalizeCode(code);
+    if (!ROOM_CODE_RE.test(norm)) {
+      throw new GameError("Room not found. Check the code and try again.", 404);
+    }
+    const entry = this.rooms.get(norm);
     if (!entry) throw new GameError("Room not found. Check the code and try again.", 404);
     return entry;
   }
@@ -178,6 +211,7 @@ class RoomStore {
       setActive(entry.room, playerId, false);
       this.changed(entry);
     }, PRESENCE_GRACE_MS);
+    timeout.unref?.();
     entry.presenceTimers.set(playerId, timeout);
   }
 
@@ -202,10 +236,27 @@ class RoomStore {
     this.rooms.delete(entry.room.code);
   }
 
-  private sweep(): void {
-    const cutoff = Date.now() - IDLE_ROOM_TTL_MS;
+  private totalConnections(): number {
+    let total = 0;
+    for (const entry of this.rooms.values()) total += entry.connections.size;
+    return total;
+  }
+
+  private totalCustomPacks(): number {
+    let total = 0;
+    for (const entry of this.rooms.values()) total += entry.room.customPacks.length;
+    return total;
+  }
+
+  sweep(now = Date.now()): void {
+    const idleCutoff = now - IDLE_ROOM_TTL_MS;
+    const emptyLobbyCutoff = now - EMPTY_LOBBY_TTL_MS;
     for (const entry of this.rooms.values()) {
-      if (entry.connections.size === 0 && entry.room.updatedAt < cutoff) this.delete(entry);
+      if (entry.connections.size > 0) continue;
+      const isGhostLobby = entry.room.phase === "lobby" && entry.room.players.length <= 1;
+      if (entry.room.updatedAt < idleCutoff || (isGhostLobby && entry.room.updatedAt < emptyLobbyCutoff)) {
+        this.delete(entry);
+      }
     }
   }
 

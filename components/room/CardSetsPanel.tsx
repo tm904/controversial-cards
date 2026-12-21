@@ -85,7 +85,12 @@ function LicenseNote({ packs }: { packs: PackSummary[] }) {
     <p className="text-xs leading-relaxed text-zinc-500">
       The Classic and Family sets are adapted from free print-and-play decks and shared under {licenses.join(", ")}, for
       non-commercial play only.{" "}
-      <Link href="/credits" target="_blank" className="font-semibold text-zinc-700 underline underline-offset-2 dark:text-zinc-300">
+      <Link
+        href="/credits"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-semibold text-zinc-700 underline underline-offset-2 dark:text-zinc-300"
+      >
         Credits and licence
       </Link>
     </p>

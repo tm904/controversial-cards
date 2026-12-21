@@ -2,7 +2,7 @@
 // for invalid moves. No I/O, timers or connections here — see lib/server/store.ts.
 
 import { BUILT_IN_PACKS } from "@/lib/packs";
-import { pickCount, validatePackInput } from "./cards";
+import { pickCount, stripControlChars, validatePackInput } from "./cards";
 import type {
   Action,
   AnswerCard,
@@ -39,6 +39,7 @@ export class GameError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = "GameError";
@@ -696,8 +697,26 @@ export function toView(room: Room, viewerId: string): RoomView {
 // ---------------------------------------------------------------------------
 // Helpers
 
+const textEncoder = new TextEncoder();
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  const bufA = textEncoder.encode(a);
+  const bufB = textEncoder.encode(b);
+  const maxLen = Math.max(bufA.length, bufB.length);
+  let diff = bufA.length ^ bufB.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (bufA[i] ?? 0) ^ (bufB[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 export function findPlayerByToken(room: Room, token: string): Player | undefined {
-  return room.players.find((p) => p.token === token);
+  if (!token) return undefined;
+  let found: Player | undefined;
+  for (const p of room.players) {
+    if (constantTimeEqual(p.token, token)) found = p;
+  }
+  return found;
 }
 
 export function activePlayers(room: Room): Player[] {
@@ -744,7 +763,7 @@ function newPlayer(name: string, now: number): Player {
 }
 
 export function cleanName(name: unknown): string {
-  const clean = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
+  const clean = typeof name === "string" ? stripControlChars(name).trim().replace(/\s+/g, " ") : "";
   if (!clean) throw new GameError("Enter a name.");
   if (clean.length > MAX_NAME_LENGTH) throw new GameError(`Names can be at most ${MAX_NAME_LENGTH} characters.`);
   return clean;

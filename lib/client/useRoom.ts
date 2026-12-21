@@ -47,10 +47,24 @@ export function useRoom(code: string): UseRoom {
     () => readSessionRaw(code),
     () => SERVER_SNAPSHOT,
   );
-  const session = useMemo<Session | null>(
-    () => (raw && raw !== SERVER_SNAPSHOT ? (JSON.parse(raw) as Session) : null),
-    [raw],
-  );
+  const session = useMemo<Session | null>(() => {
+    if (!raw || raw === SERVER_SNAPSHOT) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof (parsed as Session).code === "string" &&
+        typeof (parsed as Session).playerId === "string" &&
+        typeof (parsed as Session).token === "string"
+      ) {
+        return parsed as Session;
+      }
+    } catch {
+      // Ignore corrupt sessionStorage entries
+    }
+    return null;
+  }, [raw]);
   const [conn, setConn] = useState<Connection | null>(null);
   const [joinMessage, setJoinMessage] = useState<string | null>(null);
 
